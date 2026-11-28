@@ -123,42 +123,66 @@ jobs:
         repo init --depth=1 -u ${{ github.event.inputs.MANIFEST_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }}
       id: pwd
 
-    - name: Repo Sync
-      run: |
-        repo sync -j$(nproc --all) --no-tags --current-branch
-      working-directory: workspace
-
     - name: Clone device tree
       run: |
         git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
-    - name: Check Build Tree
-      uses: haya14busa/action-cond@v1
-      id: buildtree
-      with:
-        cond: ${{ github.event.inputs.MANIFEST_BRANCH == 'twrp-11' || github.event.inputs.MANIFEST_BRANCH == 'twrp-12.1' }}
-        if_true: twrp
-        if_false: omni
-
-    - name: Sync Device Dependencies
+    # Быстрая проверка за пару минут: синхронизируем только build/make и ищем
+    # отсутствующие inherit-product, пока не началась полная синхронизация.
+    - name: Early preflight
       run: |
-        bash ${GITHUB_WORKSPACE}/scripts/convert.sh ${{ github.event.inputs.DEVICE_PATH }}/${{ steps.buildtree.outputs.value }}.dependencies
-        repo sync -j$(nproc --all)
+        repo sync -c --no-tags -j$(nproc --all) build/make
+        if [ -f ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh ]; then
+          DEVICE_PATH=${{ github.event.inputs.DEVICE_PATH }} bash ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh --early
+        else
+          echo "tools/preflight.sh нет в дереве — проверка пропущена"
+        fi
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-      continue-on-error: true
+
+    - name: Repo Sync
+      run: |
+        repo sync -j$(nproc --all) --no-tags --current-branch
+      working-directory: workspace
+
+    - name: Preflight
+      run: |
+        if [ -f ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh ]; then
+          DEVICE_PATH=${{ github.event.inputs.DEVICE_PATH }} bash ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh
+        fi
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Set Swap Space
       uses: pierotofy/set-swap-space@master
       with:
         swap-size-gb: 12
 
+    # Analysis без компиляции: ловит ошибки Soong/неймспейсов/отсутствующих модулей за минуты
+    - name: Lunch and analysis (m nothing)
+      run: |
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
+        m nothing
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
     - name: Building recovery
       run: |
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
-        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng && make clean && make ${{ github.event.inputs.BUILD_TARGET }}image -j$(nproc --all)
+        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
+        make ${{ github.event.inputs.BUILD_TARGET }}image -j$(nproc --all)
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Upload logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-logs-${{ github.run_id }}
+        path: |
+          workspace/out/error.log
+          workspace/out/verbose.log.gz
+        if-no-files-found: ignore
 
     - name: Upload to Release
       uses: softprops/action-gh-release@v3
