@@ -1,0 +1,46 @@
+# STAGE 1: без qseecomd / keymint / keystore2.
+# Отличия от вашего рабочего rc:
+#  - убран глобальный "export LD_LIBRARY_PATH /vendor/lib64:..." (он попадал в adbd и др.)
+#  - убран vibratorfeature (нужен только для вибро, на загрузку не влияет)
+#  - убран import crypto-rc (подключается на Stage 2)
+# ВАЖНО: имена сервисов boot-hal-1-2 / health-hal-2-1 проверьте в базе twrp-16.0:
+#   grep -rn "service boot-hal\|service health-hal" bootable/recovery system/
+
+on early-init
+    write /sys/fs/selinux/enforce 0
+
+on early-fs
+    write /proc/sys/walt/sched_lib_name "recovery,magiskboot,Updater,updater,update_engine_sideload"
+    write /proc/sys/walt/sched_lib_mask_force 255
+
+on fs
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+    write /proc/sys/kernel/firmware_config/force_sysfs_fallback 1
+    chmod 0664 /dev/ion
+    chown system system /dev/ion
+    install_keyring
+
+on init
+    start boot-hal-1-2
+    write /sys/class/backlight/panel0-backlight/brightness 204
+
+on boot
+    setprop sys.usb.config adb
+
+on property:twrp.modules.loaded=true
+    mkdir /firmware
+    mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware ro
+    # ADSP нужен для PMIC / зарядки
+    wait /sys/kernel/boot_adsp/boot
+    write /sys/kernel/boot_adsp/boot 1
+    wait /sys/class/power_supply/battery
+    start health-hal-2-1
+    # Stage 2: umount /firmware НЕ делать здесь (qseecomd читает TA оттуда)
+    umount /firmware
+
+# USB-настройка (в т.ч. ro.boot.usbcontroller и configfs) — только в init.recovery.usb.rc,
+# раньше этот блок дублировался и выполнялся дважды.
+
+# Stage 2:
+# import /init.recovery.qcom_crypto.rc
