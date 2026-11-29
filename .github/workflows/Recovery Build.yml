@@ -21,16 +21,10 @@ on:
         description: 'DEVICE_TREE_URL'
         required: true
         default: 'https://github.com/unreal3579/yarp_test'
-        type: choice
-        options:
-        - 'https://github.com/unreal3579/yarp_test'
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
         default: 'main'
-        type: choice
-        options:
-        - 'main'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
