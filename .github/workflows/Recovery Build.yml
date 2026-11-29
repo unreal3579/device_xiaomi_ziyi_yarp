@@ -152,8 +152,19 @@ jobs:
         swap-size-gb: 12
 
     # Analysis без компиляции: ловит ошибки Soong/неймспейсов/отсутствующих модулей за минуты
+    - name: Tree stats (диагностика раздувания памяти в Soong)
+      run: |
+        D=${{ github.event.inputs.DEVICE_PATH }}
+        echo "== размер дерева устройства =="; du -sh $D; find $D -type f | wc -l
+        echo "== симлинки в дереве устройства =="; find $D -type l | head -20
+        echo "== Android.bp / Android.mk в дереве устройства =="; find $D \( -name Android.bp -o -name Android.mk \)
+        echo "== всего Android.bp в исходниках (без out/.repo) =="
+        find . -path ./out -prune -o -path ./.repo -prune -o -name Android.bp -print | wc -l
+        echo "== крупнейшие каталоги верхнего уровня =="; du -sh */ 2>/dev/null | sort -rh | head -8
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
     - name: Lunch and analysis (m nothing)
-      timeout-minutes: 60
+      timeout-minutes: 20
       run: |
         # Монитор памяти: раз в минуту пишет RAM/swap и топ процессов (видно, душит ли swap)
         ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; sleep 60; done ) &
@@ -195,3 +206,4 @@ jobs:
           Target: ${{ github.event.inputs.BUILD_TARGET }}.img
       env:
         GITHUB_TOKEN: ${{ secrets.ZIYI }}
+
