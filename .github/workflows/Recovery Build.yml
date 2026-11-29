@@ -151,7 +151,22 @@ jobs:
       with:
         swap-size-gb: 12
 
-    # Analysis без компиляции: ловит ошибки Soong/неймспейсов/отсутствующих модулей за минуты
+    # zram: сжатый своп в RAM (по образцу workflow piano: "Soong's analysis needs more
+    # memory than the runner has"). Если модуля zram на раннере нет — шаг просто пропускается.
+    - name: Set up zram
+      run: |
+        if ! sudo modprobe zram; then
+          sudo apt-get update
+          sudo apt-get install -y linux-modules-extra-$(uname -r) && sudo modprobe zram ||
+            { echo "no zram on this runner"; exit 0; }
+        fi
+        size=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) * 9 / 10 ))K
+        dev=$(sudo zramctl --find --size $size --algorithm zstd)
+        sudo mkswap $dev
+        sudo swapon -p 1000 $dev
+        swapon --show
+        free -h
+
     - name: Tree stats (диагностика раздувания памяти в Soong)
       run: |
         D=${{ github.event.inputs.DEVICE_PATH }}
@@ -164,12 +179,14 @@ jobs:
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Lunch and analysis (m nothing)
-      timeout-minutes: 20
+      timeout-minutes: 45
       run: |
         # Монитор памяти: раз в минуту пишет RAM/swap и топ процессов (видно, душит ли swap)
         ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; sleep 60; done ) &
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
+        # как в piano: ранний сбор мусора в Go-анализе Soong
+        export GOGC=50 GOMEMLIMIT=10GiB
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
         m nothing
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -178,8 +195,10 @@ jobs:
       run: |
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
+        export GOGC=50 GOMEMLIMIT=10GiB
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
-        make ${{ github.event.inputs.BUILD_TARGET }}image -j$(nproc --all)
+        # -j1 как у piano (экономит память); поднимите, если памяти хватает
+        make ${{ github.event.inputs.BUILD_TARGET }}image -j1
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Upload logs on failure
@@ -206,4 +225,3 @@ jobs:
           Target: ${{ github.event.inputs.BUILD_TARGET }}.img
       env:
         GITHUB_TOKEN: ${{ secrets.ZIYI }}
-
