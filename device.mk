@@ -16,6 +16,8 @@ DEVICE_PATH := device/xiaomi/ziyi
 $(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/virtual_ab_ota.mk)
 #$(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/virtual_ab_ota/compression_with_xor.mk)
 
+$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
+
 # [YARP-S1] updatable_apex.mk убран: при TW_EXCLUDE_APEX он рекавери не нужен
 
 # The app "/system/bin/bootctl" doesn't currently exist in custom recoveries, so running it currently does nothing. So we added this.
