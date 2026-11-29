@@ -44,6 +44,15 @@ on:
         type: choice
         options:
         - 'recovery'
+RECOVERY_REV:
+        description: 'Зафиксировать bootable/recovery: SHA или FETCH_HEAD~N (пусто = HEAD ветки)'
+        required: false
+        default: ''
+      CHECK_ONLY:
+        description: 'Только проверить компиляцию twrp.o (без полной сборки и релиза)'
+        required: false
+        type: boolean
+        default: false
       
 jobs:
   build:
@@ -176,13 +185,58 @@ jobs:
         echo "== всего Android.bp в исходниках (без out/.repo) =="
         find . -path ./out -prune -o -path ./.repo -prune -o -name Android.bp -print | wc -l
         echo "== крупнейшие каталоги верхнего уровня =="; du -sh */ 2>/dev/null | sort -rh | head -8
+        echo "== Android.bp по каталогам верхнего уровня =="
+        find . -path ./out -prune -o -path ./.repo -prune -o -name Android.bp -print | cut -d/ -f2 | sort | uniq -c | sort -rn | head -10
+        echo "== Android.bp в prebuilts/clang и prebuilts/rust =="
+        find prebuilts/clang prebuilts/rust -name Android.bp 2>/dev/null | wc -l
+        echo "== версии clang / rust =="
+        ls prebuilts/clang/host/linux-x86 | head -50; ls prebuilts/rust/linux-x86 2>/dev/null | head -20
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    # Как tools/ci-sync.sh в piano: оставить одну версию clang и rust. У piano причина — диск,
+    # но побочный эффект — Soong анализирует меньше модулей. Если версии не найдены, ничего не удаляется.
+    - name: Trim toolchain prebuilts
+      run: |
+        set -euo pipefail
+        clang=$(sed -n 's/.*ClangDefaultVersion *= *"\(clang-r[0-9a-z]*\)".*/\1/p' build/soong/cc/config/global.go)
+        bindgen=$(sed -n 's/.*bindgenClangVersion *= *"\(clang-r[0-9a-z]*\)".*/\1/p' build/soong/rust/bindgen.go)
+        rust=$(sed -n 's/.*RustDefaultVersion *= *"\([0-9.]*\)".*/\1/p' build/soong/rust/config/global.go)
+        echo "clang=$clang bindgen=$bindgen rust=$rust"
+        [ -n "$clang" ] && [ -n "$rust" ] || { echo "версии не найдены — ничего не удаляю"; exit 1; }
+        [ -d "prebuilts/clang/host/linux-x86/$clang" ] && [ -d "prebuilts/rust/linux-x86/$rust" ] \
+          || { echo "каталог нужной версии отсутствует — ничего не удаляю"; exit 1; }
+        (cd prebuilts/clang/host/linux-x86 && for d in */; do d=${d%/}; case "$d" in "$clang"|"$bindgen"|clang-stable|soong) ;; *) rm -rf "$d" ;; esac; done)
+        (cd prebuilts/rust && for d in */; do d=${d%/}; case "$d" in linux-x86|bootstrap|soong) ;; *) rm -rf "$d" ;; esac; done)
+        (cd prebuilts/rust/linux-x86 && for d in */; do d=${d%/}; [ "$d" = "$rust" ] || rm -rf "$d"; done)
+        echo "== после обрезки =="
+        find prebuilts/clang prebuilts/rust -name Android.bp | wc -l
+        du -sh prebuilts/clang prebuilts/rust
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Show bootable/recovery state
+      run: |
+        git -C bootable/recovery log -1 --format='HEAD: %h %ad %s' --date=short
+        echo "== где объявлен stop() в gui2/backend =="
+        grep -rn "stop" bootable/recovery/gui2/backend | head -30 || true
+        echo "== twrp_file_manager_backend.h (1-40) =="
+        sed -n 1,40p bootable/recovery/gui2/backend/twrp_file_manager_backend.h || true
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Pin bootable/recovery (optional)
+      if: github.event.inputs.RECOVERY_REV != ''
+      run: |
+        cd bootable/recovery
+        head=$(git rev-parse HEAD)
+        git fetch --depth=100 "$(git remote | head -1)" "$head"
+        git checkout -q "${{ github.event.inputs.RECOVERY_REV }}"
+        git log -3 --format='%h %ad %s' --date=short
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Lunch and analysis (m nothing)
       timeout-minutes: 45
       run: |
         # Монитор памяти: раз в минуту пишет RAM/swap и топ процессов (видно, душит ли swap)
-        ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; sleep 60; done ) &
+        ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; pid=$(pgrep -n soong_build || true); [ -n "$pid" ] && { echo -n "soong_build env: "; tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | grep -E '^(GOGC|GOMEMLIMIT)=' | tr '\n' ' '; echo; }; sleep 60; done ) &
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         # как в piano: ранний сбор мусора в Go-анализе Soong
@@ -191,11 +245,24 @@ jobs:
         m nothing
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
-    - name: Building recovery
+    # Быстрая проверка: компилируем только файл, на котором падала прошлая сборка (минуты, а не часы)
+    - name: Compile check (twrp.o)
       run: |
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         export GOGC=50 GOMEMLIMIT=10GiB
+        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
+        m out/soong/.intermediates/bootable/recovery/recovery/android_recovery_arm64_armv8-a/obj/bootable/recovery/twrp.o
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Building recovery
+      if: ${{ github.event.inputs.CHECK_ONLY != 'true' }}
+      run: |
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        export GOGC=50 GOMEMLIMIT=10GiB
+        # -k 0: не останавливаться на первой ошибке, собрать все ошибки за один прогон
+        export NINJA_ARGS="-k 0"
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
         # -j1 как у piano (экономит память); поднимите, если памяти хватает
         make ${{ github.event.inputs.BUILD_TARGET }}image -j1
@@ -212,6 +279,7 @@ jobs:
         if-no-files-found: ignore
 
     - name: Upload to Release
+      if: ${{ github.event.inputs.CHECK_ONLY != 'true' }}
       uses: softprops/action-gh-release@v3
       with:
         files: | 
