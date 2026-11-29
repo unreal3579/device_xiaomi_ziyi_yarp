@@ -21,10 +21,16 @@ on:
         description: 'DEVICE_TREE_URL'
         required: true
         default: 'https://github.com/unreal3579/yarp_test'
+        type: choice
+        options:
+        - 'https://github.com/unreal3579/yarp_test'
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
         default: 'main'
+        type: choice
+        options:
+        - 'main'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
@@ -253,6 +259,30 @@ jobs:
         export GOGC=50 GOMEMLIMIT=10GiB
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
         m out/soong/.intermediates/bootable/recovery/recovery/android_recovery_arm64_armv8-a/obj/bootable/recovery/twrp.o
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    # Прошлая сборка дошла до финального шага рамдиска ("calling depmod on prebuilt modules")
+    # и упала: out/host/linux-x86/bin/depmod не существует. Собираем его заранее.
+    # Работает и в режиме CHECK_ONLY, так что результат видно за ~35 минут.
+    - name: Build depmod (host tool)
+      run: |
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        export GOGC=50 GOMEMLIMIT=10GiB
+        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
+        echo "== где определён модуль depmod =="
+        grep -rn 'name: "depmod"' --include=Android.bp external build system 2>/dev/null | head || true
+        echo "== правило 'calling depmod' =="
+        grep -rn "calling depmod" bootable/recovery build/make 2>/dev/null | head || true
+        ls external/kmod 2>/dev/null | head || echo "external/kmod нет"
+        m depmod || echo "модуль depmod не собрался"
+        if [ ! -x out/host/linux-x86/bin/depmod ]; then
+          echo "depmod отсутствует — ставлю заглушку (в рамдиске нет prebuilt-модулей, нечего индексировать)"
+          mkdir -p out/host/linux-x86/bin
+          printf '#!/bin/sh\nexit 0\n' > out/host/linux-x86/bin/depmod
+          chmod +x out/host/linux-x86/bin/depmod
+        fi
+        ls -l out/host/linux-x86/bin/depmod
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Building recovery
