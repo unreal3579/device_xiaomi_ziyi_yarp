@@ -159,7 +159,10 @@ jobs:
 
     # Analysis без компиляции: ловит ошибки Soong/неймспейсов/отсутствующих модулей за минуты
     - name: Lunch and analysis (m nothing)
+      timeout-minutes: 60
       run: |
+        # Монитор памяти: раз в минуту пишет RAM/swap и топ процессов (видно, душит ли swap)
+        ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; sleep 60; done ) &
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
@@ -175,7 +178,7 @@ jobs:
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Upload logs on failure
-      if: failure()
+      if: failure() || cancelled()
       uses: actions/upload-artifact@v4
       with:
         name: build-logs-${{ github.run_id }}
