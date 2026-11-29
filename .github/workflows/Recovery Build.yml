@@ -44,7 +44,7 @@ on:
         type: choice
         options:
         - 'recovery'
-RECOVERY_REV:
+      RECOVERY_REV:
         description: 'Зафиксировать bootable/recovery: SHA или FETCH_HEAD~N (пусто = HEAD ветки)'
         required: false
         default: ''
