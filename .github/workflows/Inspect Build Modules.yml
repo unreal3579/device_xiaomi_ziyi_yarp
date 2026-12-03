@@ -1,0 +1,234 @@
+name: Inspect Build Modules
+
+on:
+  workflow_dispatch:
+    inputs:
+      MANIFEST_URL:
+        description: 'MANIFEST_URL'
+        required: true
+        default: 'https://github.com/TWRP-Test/platform_manifest_twrp_aosp'
+        type: choice
+        options:
+        - 'https://github.com/TWRP-Test/platform_manifest_twrp_aosp'
+      MANIFEST_BRANCH:
+        description: 'MANIFEST_BRANCH'
+        required: true
+        default: 'twrp-16.0'
+        type: choice
+        options:
+        - 'twrp-16.0'
+      DEVICE_TREE_URL:
+        description: 'DEVICE_TREE_URL'
+        required: true
+        default: 'https://github.com/unreal3579/yarp_test'
+        type: choice
+        options:
+        - 'https://github.com/unreal3579/yarp_test'
+      DEVICE_TREE_BRANCH:
+        description: 'DEVICE_TREE_BRANCH'
+        required: true
+        default: 'core_test'
+        type: choice
+        options:
+        - 'core_test'
+        - 'test_enc'
+      DEVICE_PATH:
+        description: 'DEVICE_PATH'
+        required: true
+        default: 'device/xiaomi/ziyi'
+      MAKEFILE_NAME:
+        description: 'MAKEFILE_NAME'
+        required: true
+        default: 'twrp_ziyi'
+
+jobs:
+  inspect:
+    if: github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check Out
+        uses: actions/checkout@v7
+
+      - name: Cleanup
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Prepare the environment
+        run: |
+          sudo apt update && sudo apt upgrade -y
+          DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
+            linux-modules-$(uname -r) \
+            gperf gcc-multilib gcc-10-multilib g++-multilib g++-10-multilib \
+            libc6-dev lib32ncurses-dev x11proto-core-dev libx11-dev tree lib32z-dev libgl1-mesa-dev libxml2-utils \
+            xsltproc bc ccache lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev \
+            build-essential libgtk-3-dev libglu1-mesa-dev freeglut3-dev git libxml2 lzop pngcrush schedtool squashfs-tools \
+            imagemagick libbz2-dev lzma ncftp qemu-user-static libstdc++-10-dev libncurses6 python3 tar
+
+      - name: Install OpenJDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'zulu'
+          java-version: '11'
+
+      - name: Setup SSH Keys
+        if: ${{ startsWith(github.event.inputs.MANIFEST_URL, 'git@github.com') || startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') }}
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: |
+            ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Install repo
+        run: |
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          sudo ln -sf ~/bin/repo /usr/bin/repo
+
+      - name: Initialize repo
+        id: pwd
+        run: |
+          mkdir -p workspace
+          cd workspace
+          echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
+          git config --global user.name "unreal3579"
+          git config --global user.email "unreal3579@bk.ru"
+          repo init --depth=1 -u ${{ github.event.inputs.MANIFEST_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }}
+
+      - name: Clone device tree
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
+
+      - name: Repo Sync
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          repo sync -j$(nproc --all) --no-tags --current-branch
+
+      - name: Clone qcaf-bootctrl (23.2-caf)
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          rm -rf hardware/qcom-caf/bootctrl
+          git clone --depth=1 -b lineage-23.2-caf https://github.com/LineageOS/android_hardware_qcom_bootctrl.git hardware/qcom-caf/bootctrl
+
+      - name: Preflight
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          if [ -f ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh ]; then
+            DEVICE_PATH=${{ github.event.inputs.DEVICE_PATH }} bash ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh
+          fi
+
+      - name: Set Swap Space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 12
+
+      - name: Set up zram
+        run: |
+          if ! sudo modprobe zram; then
+            sudo apt-get update
+            sudo apt-get install -y linux-modules-extra-$(uname -r) && sudo modprobe zram ||
+              { echo "no zram on this runner"; exit 0; }
+          fi
+          size=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) * 9 / 10 ))K
+          dev=$(sudo zramctl --find --size $size --algorithm zstd)
+          sudo mkswap $dev
+          sudo swapon -p 1000 $dev
+          swapon --show
+          free -h
+
+      - name: Trim toolchain prebuilts
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          set -euo pipefail
+          clang=$(sed -n 's/.*ClangDefaultVersion *= *"\(clang-r[0-9a-z]*\)".*/\1/p' build/soong/cc/config/global.go)
+          bindgen=$(sed -n 's/.*bindgenClangVersion *= *"\(clang-r[0-9a-z]*\)".*/\1/p' build/soong/rust/bindgen.go)
+          rust=$(sed -n 's/.*RustDefaultVersion *= *"\([0-9.]*\)".*/\1/p' build/soong/rust/config/global.go)
+          echo "clang=$clang bindgen=$bindgen rust=$rust"
+          [ -n "$clang" ] && [ -n "$rust" ] || { echo "версии не найдены — ничего не удаляю"; exit 1; }
+          [ -d "prebuilts/clang/host/linux-x86/$clang" ] && [ -d "prebuilts/rust/linux-x86/$rust" ] \
+            || { echo "каталог нужной версии отсутствует — ничего не удаляю"; exit 1; }
+          (cd prebuilts/clang/host/linux-x86 && for d in */; do d=${d%/}; case "$d" in "$clang"|"$bindgen"|clang-stable|soong) ;; *) rm -rf "$d" ;; esac; done)
+          (cd prebuilts/rust && for d in */; do d=${d%/}; case "$d" in linux-x86|bootstrap|soong) ;; *) rm -rf "$d" ;; esac; done)
+          (cd prebuilts/rust/linux-x86 && for d in */; do d=${d%/}; [ "$d" = "$rust" ] || rm -rf "$d"; done)
+
+      - name: Lunch and analyze (m nothing)
+        timeout-minutes: 45
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          ( while true; do date +%T; free -m | sed -n 2,3p; ps -eo rss,comm --sort=-rss | head -4; sleep 60; done ) &
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export GOGC=50 GOMEMLIMIT=10GiB
+          lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
+          m nothing
+
+      - name: Export available modules and targets
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          mkdir -p module_report
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng >/dev/null
+
+          # 1. Все имена модулей (name: "...") из Android.bp с путём к файлу
+          if [ -f out/.module_paths/Android.bp.list ]; then
+            python3 - <<'PY' > module_report/bp_modules.txt
+          import re
+          pattern = re.compile(r'^\s*name:\s*"([^"]+)"')
+          with open("out/.module_paths/Android.bp.list", encoding="utf-8", errors="ignore") as f:
+              for line in f:
+                  bp = line.strip()
+                  try:
+                      with open(bp, encoding="utf-8", errors="ignore") as bf:
+                          for idx, bline in enumerate(bf, 1):
+                              m = pattern.match(bline)
+                              if m:
+                                  print(f"{m.group(1)}\t{bp}:{idx}")
+                  except OSError:
+                      pass
+          PY
+            sort -u module_report/bp_modules.txt -o module_report/bp_modules.txt
+          fi
+
+          # 2. Все цели/выходы из сгенерированных .ninja файлов
+          python3 - <<'PY' > module_report/ninja_targets.txt
+          import glob, re
+          targets = set()
+          for path in glob.glob("out/*.ninja") + glob.glob("out/soong/*.ninja"):
+              try:
+                  with open(path, encoding="utf-8", errors="ignore") as f:
+                      for line in f:
+                          if line.startswith("build "):
+                              # "build out1 out2: rule ..."
+                              lhs = line[6:].split(":", 1)[0]
+                              for t in lhs.split():
+                                  if not t.startswith("$"):
+                                      targets.add(t)
+              except OSError:
+                  pass
+          for t in sorted(targets):
+              print(t)
+          PY
+
+          # 3. Выжимка по bootctrl, gptutils, health, boot
+          grep -iE 'bootctrl|gptutils|hardware\.boot|hardware\.health|healthd|charger' \
+            module_report/bp_modules.txt > module_report/filtered_bp_modules.txt || true
+
+          grep -iE 'bootctrl|gptutils|hardware\.boot|hardware\.health|healthd|charger|recovery' \
+            module_report/ninja_targets.txt > module_report/filtered_ninja_targets.txt || true
+
+          echo "=== bp_modules total: $(wc -l < module_report/bp_modules.txt 2>/dev/null || echo 0) ==="
+          echo "=== ninja_targets total: $(wc -l < module_report/ninja_targets.txt 2>/dev/null || echo 0) ==="
+          echo "=== filtered_bp_modules ==="
+          cat module_report/filtered_bp_modules.txt
+          echo "=== filtered_ninja_targets (первые 200 строк) ==="
+          head -n 200 module_report/filtered_ninja_targets.txt
+
+      - name: Upload module report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-modules-${{ github.run_id }}
+          path: |
+            workspace/module_report/*.txt
+            workspace/out/error.log
+          if-no-files-found: ignore
