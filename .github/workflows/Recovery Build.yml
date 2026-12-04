@@ -306,16 +306,17 @@ jobs:
         echo "=== 1. Где в исходниках объявлены HIDL модули boot и health ==="
         grep -rnE 'name:\s*"android\.hardware\.(boot|health)@' --include="Android.bp" hardware/ vendor/ system/ bootable/ 2>/dev/null || true
 
-        echo "=== 2. Кто в мейкфайлах TWRP/AOSP подключает boot@ или health@ ==="
+        echo "=== 2. Кто в мейкфайлах TWRP/OrangeFox подключает boot@ или health@ ==="
         grep -rnE 'android\.hardware\.(boot|health)@' --include="*.mk" build/ bootable/ device/ vendor/ 2>/dev/null || true
 
-        echo "=== 3. Что попало в граф сборки Ninja для этой конфигурации ==="
-        NINJA_FILE=$(ls out/build-*.ninja 2>/dev/null | head -n 1)
+        echo "=== 3. Что попало в основной граф сборки Ninja ==="
+        NINJA_FILE="out/build-${{ github.event.inputs.MAKEFILE_NAME }}.ninja"
         if [ -f "$NINJA_FILE" ]; then
           echo "Анализ $NINJA_FILE:"
-          grep -E "android\.hardware\.(boot|health)@" "$NINJA_FILE" | head -n 40 || echo "HIDL boot/health в графе Ninja не найдены"
+          grep -E "android\.hardware\.(boot|health)@" "$NINJA_FILE" | head -n 50 || echo "HIDL boot/health в графе Ninja не найдены"
         else
-          echo "Файл out/build-*.ninja не найден"
+          echo "Файл $NINJA_FILE не найден, доступные ninja-файлы:"
+          ls -lh out/build-*.ninja 2>/dev/null || true
         fi
 
     # Быстрая проверка: компилируем только файл, на котором падала прошлая сборка (минуты, а не часы)
