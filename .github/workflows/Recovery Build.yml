@@ -20,18 +20,17 @@ on:
       DEVICE_TREE_URL:
         description: 'DEVICE_TREE_URL'
         required: true
-        default: 'https://github.com/unreal3579/yarp_test'
+        default: 'https://github.com/unreal3579/device_xiaomi_ziyi_yarp'
         type: choice
         options:
-        - 'https://github.com/unreal3579/yarp_test'
+        - 'https://github.com/unreal3579/device_xiaomi_ziyi_yarp'
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
-        default: 'core_test'
+        default: 'twrp-16'
         type: choice
         options:
-        - 'core_test'
-        - 'test_enc'
+        - 'twrp-16'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
@@ -60,7 +59,7 @@ on:
         required: false
         type: boolean
         default: false
-      
+
 jobs:
   build:
     if: github.event.repository.owner.id == github.event.sender.id
@@ -132,7 +131,6 @@ jobs:
         repo init --depth=1 -u ${{ github.event.inputs.MANIFEST_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }}
       id: pwd
 
- 
     - name: Add local manifests
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
       run: |
@@ -368,6 +366,25 @@ jobs:
         make ${{ github.event.inputs.BUILD_TARGET }}image -j1
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
+    - name: Prepare release artifact
+      if: ${{ github.event.inputs.CHECK_ONLY != 'true' }}
+      run: |
+        set -euo pipefail
+        mkdir -p release_artifacts
+        DATE_TAG=$(TZ=Europe/Moscow date +%Y%m%d-%H%M)
+        SRC_IMG="out/target/product/${{ github.event.inputs.DEVICE_NAME }}/${{ github.event.inputs.BUILD_TARGET }}.img"
+        DST_IMG="release_artifacts/yarp_${{ github.event.inputs.DEVICE_NAME }}_${DATE_TAG}.img"
+
+        if [ ! -f "$SRC_IMG" ]; then
+          echo "Файл образа не найден: $SRC_IMG"
+          exit 1
+        fi
+
+        cp -f "$SRC_IMG" "$DST_IMG"
+        echo "RELEASE_IMG=$DST_IMG" >> "$GITHUB_ENV"
+        ls -lh "$DST_IMG"
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
     - name: Upload logs on failure
       if: failure() || cancelled()
       uses: actions/upload-artifact@v7
@@ -382,9 +399,8 @@ jobs:
       if: ${{ github.event.inputs.CHECK_ONLY != 'true' }}
       uses: softprops/action-gh-release@v3
       with:
-        files: | 
-          workspace/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
-          workspace/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        files: |
+          workspace/${{ env.RELEASE_IMG }}
         name: ${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
         tag_name: ${{ github.run_id }}
         body: |
