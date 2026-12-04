@@ -1,0 +1,64 @@
+# Безопасный стек рекавери для ziyi. Бинарники — блобы прошивки, запускаются из /twrplib,
+# который ziyi-stage.sh привязывает к рамдиску. Стоковые rc этих сервисов
+# (qseecomd.rc, android.hardware.security.keymint-service-qti.rc,
+#  android.hardware.gatekeeper@1.0-service-qti.rc) из рамдиска УДАЛИТЬ: они стартуют на "on init"
+# из /vendor/bin и конфликтуют с этими определениями.
+
+service ziyi.setup /system/bin/sh /system/bin/ziyi-setup.sh
+    user root
+    group root system
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vendor.qseecomd /twrplib/vendor/bin/qseecomd
+    user root
+    group root drmrpc
+    socket notify-topology stream 660 system drmrpc
+    setenv LD_LIBRARY_PATH /twrplib/vendor/lib64:/twrplib/vendor/lib64/hw:/system/lib64
+    disabled
+    seclabel u:r:recovery:s0
+
+# KeyMint (AIDL) — HAL, который объявлен в vintf ROM и к которому ходит keystore2.
+# user/group как в ROM (system / system drmrpc). Если в логе будет "permission denied", поставьте
+# root/root drmrpc, как у piano. ROM запускает и keymaster@4.1 (см. ниже): libqtikeymint линкуется с HIDL-keymaster.
+service vendor.keymint-qti /twrplib/vendor/bin/hw/android.hardware.security.keymint-service-qti
+    user root
+    group root drmrpc
+    setenv LD_LIBRARY_PATH /twrplib/vendor/lib64:/twrplib/vendor/lib64/hw:/system/lib64
+    disabled
+    seclabel u:r:recovery:s0
+
+# HIDL gatekeeper 1.0. Имя сервиса как в стоке ROM (gatekeeper-1-0); user/group проверьте по стоковому rc.
+service gatekeeper-1-0 /twrplib/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /twrplib/vendor/lib64:/twrplib/vendor/lib64/hw:/system/lib64
+    disabled
+    seclabel u:r:recovery:s0
+
+# Необязательный: в стоке стартует вместе с qseecomd (ssgtzd.rc). У piano нужен для Weaver; на ziyi
+# сервиса Weaver в /vendor/bin/hw нет, поэтому для KeyMint/gatekeeper он, вероятно, не нужен.
+# Если бинарника в рамдиске нет, ziyi-setup.sh его пропускает.
+service vendor.ssgtzd /twrplib/vendor/bin/ssgtzd
+    user root
+    group root system wakelock
+    socket ssgtzd stream 0660 system system
+    socket ssgtzd_opener stream 0660 system system
+    setenv LD_LIBRARY_PATH /twrplib/vendor/lib64:/twrplib/vendor/lib64/hw:/system/lib64
+    disabled
+#    oneshot
+    seclabel u:r:recovery:s0
+
+# HIDL keymaster 4.1 (ROM стартует его вместе с KeyMint). libqtikeymint линкуется с
+# android.hardware.keymaster@4.0/4.1 и libhidlbase; ходит ли он к этому СЕРВИСУ, неизвестно, поэтому
+# повторяем поведение ROM (необязательно: нужен hwservicemanager). user/group как в ROM.
+service vendor.keymaster-4-1 /twrplib/vendor/bin/hw/android.hardware.keymaster@4.1-service-qti
+    user root
+    group root drmrpc
+    interface android.hardware.keymaster@4.0::IKeymasterDevice default
+    interface android.hardware.keymaster@4.1::IKeymasterDevice default
+    setenv LD_LIBRARY_PATH /twrplib/vendor/lib64:/twrplib/vendor/lib64/hw:/system/lib64
+    disabled
+#    oneshot
+    seclabel u:r:recovery:s0

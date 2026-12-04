@@ -1,4 +1,2 @@
-// Пространство имён Soong для дерева устройства (как в дереве piano).
-// Нужно, потому что device.mk добавляет $(DEVICE_PATH) в PRODUCT_SOONG_NAMESPACES.
 soong_namespace {
 }

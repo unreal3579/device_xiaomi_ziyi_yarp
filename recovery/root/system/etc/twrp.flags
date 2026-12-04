@@ -5,7 +5,6 @@
 
 # Userdata/Metadata partitions
 /metadata       ext4    /dev/block/bootdevice/by-name/metadata                                         flags=display=Metadata
-
 # Other partitions
 /boot           emmc    /dev/block/bootdevice/by-name/boot                                  flags=slotselect
 /recovery       emmc    /dev/block/bootdevice/by-name/recovery                              flags=slotselect;display="Recovery";backup=1;flashimg=1
@@ -18,7 +17,7 @@
 
 # Persistent Firmware & Properties
 /firmware       vfat    /dev/block/bootdevice/by-name/modem                                 flags=slotselect;display="Firmware";mounttodecrypt;fsflags="ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0"
-/persist        ext4    /dev/block/bootdevice/by-name/persist                               flags=display="Persist";fsflags=ro
+/mnt/vendor/persist ext4    /dev/block/bootdevice/by-name/persist                       flags=display="Persist"
 /persist_image  emmc    /dev/block/bootdevice/by-name/persist                               flags=display="Persist_image";backup=1
 
 # Modem partitions

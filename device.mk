@@ -7,18 +7,9 @@
 LOCAL_PATH := device/xiaomi/ziyi
 DEVICE_PATH := device/xiaomi/ziyi
 
-# Configure Virtual A/B  [YARP-S1]
-# inherit-product-if-exists: отсутствующий в A16-манифесте файл не роняет lunch.
-# Выбор варианта должен совпадать с ROM: adb shell getprop | grep virtual_ab
-#   ro.virtual_ab.compression.enabled=true  -> virtual_ab_ota/compression.mk
-#   ... + ro.virtual_ab.compression.xor.enabled=true -> virtual_ab_ota/compression_with_xor.mk (так у piano)
-#   иначе -> virtual_ab_ota/launch_with_vendor_ramdisk.mk
+# Configure Virtual A/B
 $(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/virtual_ab_ota.mk)
-#$(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/virtual_ab_ota/compression_with_xor.mk)
-
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
-
-# [YARP-S1] updatable_apex.mk убран: при TW_EXCLUDE_APEX он рекавери не нужен
 
 # The app "/system/bin/bootctl" doesn't currently exist in custom recoveries, so running it currently does nothing. So we added this.
 #RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/bootctl
@@ -26,17 +17,12 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 # Configure emulated_storage.mk
 $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
 
-# Ramdisk-only recovery: ядра для проверки VINTF-требований нет (как у piano)
+# Ramdisk-only recovery: ядра для проверки VINTF-требований нет
 PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
 
 # OTA Assert
-TARGET_OTA_ASSERT_DEVICE := ziyi, ziyigl
+TARGET_OTA_ASSERT_DEVICE := ziyi,ziyigl
 
-#PRODUCT_PACKAGES += \
-#    android.hardware.boot@1.2-impl-qti.recovery \
-
-# Crypto  [YARP-S1] отключено до Stage 2: эти пакеты тянут старую TWRP-цепочку
-# (qseecomd из /system/bin, keymaster 4.x, prepdecrypt.sh)
 #PRODUCT_PACKAGES += \
 #    qcom_decrypt \
 #    qcom_decrypt_fbe
@@ -61,19 +47,26 @@ PRODUCT_PACKAGES += \
 
 # API
 PRODUCT_SHIPPING_API_LEVEL  := 31
-# [YARP-S1] VNDK в A16 устарел: если сборка ругнётся на эту строку — удалить
 PRODUCT_TARGET_VNDK_VERSION := 31
+
+# Для сборки hardware/qcom-caf/bootctrl
+SOONG_CONFIG_NAMESPACES += bootctrl
+SOONG_CONFIG_bootctrl += target_board_platform
+SOONG_CONFIG_bootctrl_target_board_platform := taro
+
+TARGET_RECOVERY_DEVICE_MODULES += \
+    libion
+
+RECOVERY_LIBRARY_SOURCE_FILES += \
+    $(TARGET_OUT_SHARED_LIBRARIES)/libion.so
 
 # Boot control
 PRODUCT_PACKAGES += \
-    android.hardware.boot@1.2-impl-qti \
-    android.hardware.boot@1.2-impl-qti.recovery \
-    android.hardware.boot@1.2-service \
-    bootctrl.xiaomi_sm8450 \
-    bootctrl.xiaomi_sm8450.recovery
+    android.hardware.boot-service.qti.recovery \
+    android.hardware.health-service.qti_recovery 
 
-PRODUCT_PACKAGES_DEBUG += \
-    bootctl
+#PRODUCT_PACKAGES_DEBUG += \
+#    bootctrl
 
 # Dynamic partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
@@ -106,11 +99,6 @@ AB_OTA_POSTINSTALL_CONFIG += \
     POSTINSTALL_PATH_vendor=bin/checkpoint_gc \
     FILESYSTEM_TYPE_vendor=erofs \
     POSTINSTALL_OPTIONAL_vendor=true
-
-# Soong namespaces
-# [YARP-S1] namespace vendor/qcom/.../display убран: в минимальном манифесте его нет
-PRODUCT_SOONG_NAMESPACES += \
-	$(DEVICE_PATH)
 
 # TWRP - Specifics
 TW_THEME                := portrait_hdpi
@@ -155,10 +143,10 @@ TW_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID := true
 #TW_SUPPORT_INPUT_AIDL_HAPTICS_FIX_OFF  := true
 
 # TWRP - Crypto
-# [YARP-S1] крипто-флаги отключены до Stage 2
-#TW_INCLUDE_CRYPTO               := true
-#TW_INCLUDE_CRYPTO_FBE           := true
-#TW_INCLUDE_FBE_METADATA_DECRYPT := true
+TW_INCLUDE_CRYPTO               := true
+TW_INCLUDE_CRYPTO_FBE           := true
+TW_INCLUDE_FBE_METADATA_DECRYPT := true
+TW_USE_FSCRYPT_POLICY           := 2
 #TW_FORCE_KEYMASTER_VER          := true
 #BOARD_USES_QCOM_FBE_DECRYPTION  := true
 PLATFORM_VERSION                := 99.87.36
@@ -176,11 +164,9 @@ TW_BACKUP_EXCLUSIONS        := /data/fonts
 TW_NO_SCREEN_BLANK          := true
 
 # A/B related packages
-#ENABLE_AB := true
-#ENABLE_VIRTUAL_AB := true
+ENABLE_AB := true
+ENABLE_VIRTUAL_AB := true
 
 # otacert  [YARP-S1] папка security/ с releasekey должна лежать в дереве, иначе сборка упадёт
 PRODUCT_EXTRA_RECOVERY_KEYS += \
     $(DEVICE_PATH)/security/releasekey
-
-BUILD_BROKEN_MISSING_REQUIRED_MODULES := true

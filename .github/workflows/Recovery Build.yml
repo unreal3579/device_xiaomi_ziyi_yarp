@@ -27,10 +27,11 @@ on:
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
-        default: 'main'
+        default: 'core_test'
         type: choice
         options:
-        - 'main'
+        - 'core_test'
+        - 'test_enc'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
@@ -55,7 +56,7 @@ on:
         required: false
         default: ''
       CHECK_ONLY:
-        description: 'Только проверить компиляцию twrp.o (без полной сборки и релиза)'
+        description: 'Только проверить компиляцию twrp.o и QTI Hals (без полной сборки и релиза)'
         required: false
         type: boolean
         default: false
@@ -108,8 +109,7 @@ jobs:
 
     - name: Setup SSH Keys
       if: ${{ startsWith(github.event.inputs.MANIFEST_URL, 'git@github.com') || 
-          startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') ||
-          startsWith(github.event.inputs.COMMON_TREE_URL, 'git@github.com') }}
+          startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') }}
       uses: webfactory/ssh-agent@v0.9.0
       with:
           ssh-private-key: |
@@ -126,40 +126,91 @@ jobs:
       run: |
         mkdir workspace
         cd workspace
-        echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
+        echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
         git config --global user.name "unreal3579"
         git config --global user.email "unreal3579@bk.ru"
         repo init --depth=1 -u ${{ github.event.inputs.MANIFEST_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }}
       id: pwd
 
-    - name: Clone device tree
-      run: |
-        git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
+ 
+    - name: Add local manifests
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-
-    # Быстрая проверка за пару минут: синхронизируем только build/make и ищем
-    # отсутствующие inherit-product, пока не началась полная синхронизация.
-    - name: Early preflight
       run: |
-        repo sync -c --no-tags -j$(nproc --all) build/make
-        if [ -f ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh ]; then
-          DEVICE_PATH=${{ github.event.inputs.DEVICE_PATH }} bash ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh --early
+        mkdir -p .repo/local_manifests
+
+        cat << 'EOF' > .repo/local_manifests/qcom_hals.xml
+        <?xml version="1.0" encoding="UTF-8"?>
+        <manifest>
+          <remote name="lineage"
+                  fetch="https://github.com/LineageOS" />
+
+          <project name="android_hardware_qcom_bootctrl"
+                   path="hardware/qcom-caf/bootctrl"
+                   remote="lineage"
+                   revision="lineage-23.2-caf" />
+
+          <project name="android_vendor_qcom_opensource_healthd-ext"
+                   path="vendor/qcom/opensource/healthd-ext"
+                   remote="lineage"
+                   revision="lineage-23.2" />
+        </manifest>
+        EOF
+
+    - name: Clone device tree
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        git clone \
+          "${{ github.event.inputs.DEVICE_TREE_URL }}" \
+          -b "${{ github.event.inputs.DEVICE_TREE_BRANCH }}" \
+          "./${{ github.event.inputs.DEVICE_PATH }}"
+
+    - name: Stub kernel headers for Soong
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        mkdir -p kernel/xiaomi/ziyi/arch/arm64/configs/vendor
+        touch kernel/xiaomi/ziyi/arch/arm64/configs/vendor/taro-qgki_defconfig
+        cat << 'EOF' > kernel/xiaomi/ziyi/Makefile
+        headers_install:
+        	@if [ -n "$(INSTALL_HDR_PATH)" ]; then mkdir -p "$(INSTALL_HDR_PATH)/include"; fi
+        	@if [ -n "$(O)" ]; then mkdir -p "$(O)/usr/include"; fi
+
+        %defconfig:
+        	@if [ -n "$(O)" ]; then mkdir -p "$(O)" && touch "$(O)/.config"; fi
+
+        savedefconfig:
+        	@if [ -n "$(O)" ]; then mkdir -p "$(O)" && touch "$(O)/defconfig"; fi
+        EOF
+
+    # Быстрая проверка до полной синхронизации.
+    - name: Early preflight
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        repo sync -c --no-tags -j"$(nproc --all)" build/make
+
+        if [ -f "${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh" ]; then
+          DEVICE_PATH="${{ github.event.inputs.DEVICE_PATH }}" \
+            bash "${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh" --early
         else
           echo "tools/preflight.sh нет в дереве — проверка пропущена"
         fi
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Repo Sync
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
       run: |
-        repo sync -j$(nproc --all) --no-tags --current-branch
-      working-directory: workspace
+        repo sync -c --no-tags -j"$(nproc --all)"
+
+    - name: Fix VINTF manifest type for system recovery
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        find hardware/qcom-caf/bootctrl vendor/qcom/opensource/healthd-ext -name "*.xml" -exec sed -i 's/type="device"/type="framework"/g' {} +
 
     - name: Preflight
-      run: |
-        if [ -f ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh ]; then
-          DEVICE_PATH=${{ github.event.inputs.DEVICE_PATH }} bash ${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh
-        fi
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        if [ -f "${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh" ]; then
+          DEVICE_PATH="${{ github.event.inputs.DEVICE_PATH }}" \
+            bash "${{ github.event.inputs.DEVICE_PATH }}/tools/preflight.sh"
+        fi
 
     - name: Set Swap Space
       uses: pierotofy/set-swap-space@master
@@ -208,9 +259,9 @@ jobs:
         bindgen=$(sed -n 's/.*bindgenClangVersion *= *"\(clang-r[0-9a-z]*\)".*/\1/p' build/soong/rust/bindgen.go)
         rust=$(sed -n 's/.*RustDefaultVersion *= *"\([0-9.]*\)".*/\1/p' build/soong/rust/config/global.go)
         echo "clang=$clang bindgen=$bindgen rust=$rust"
-        [ -n "$clang" ] && [ -n "$rust" ] || { echo "версии не найдены — ничего не удаляю"; exit 1; }
+        [ -n "$clang" ] && [ -n "$rust" ] || { echo "версии не найдены — обрезка пропущена"; exit 0; }
         [ -d "prebuilts/clang/host/linux-x86/$clang" ] && [ -d "prebuilts/rust/linux-x86/$rust" ] \
-          || { echo "каталог нужной версии отсутствует — ничего не удаляю"; exit 1; }
+          || { echo "каталог нужной версии отсутствует — обрезка пропущена"; exit 0; }
         (cd prebuilts/clang/host/linux-x86 && for d in */; do d=${d%/}; case "$d" in "$clang"|"$bindgen"|clang-stable|soong) ;; *) rm -rf "$d" ;; esac; done)
         (cd prebuilts/rust && for d in */; do d=${d%/}; case "$d" in linux-x86|bootstrap|soong) ;; *) rm -rf "$d" ;; esac; done)
         (cd prebuilts/rust/linux-x86 && for d in */; do d=${d%/}; [ "$d" = "$rust" ] || rm -rf "$d"; done)
@@ -251,14 +302,33 @@ jobs:
         m nothing
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
+    - name: Inspect HIDL boot & health dependencies
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        echo "=== 1. Где в исходниках объявлены HIDL модули boot и health ==="
+        grep -rnE 'name:\s*"android\.hardware\.(boot|health)@' --include="Android.bp" hardware/ vendor/ system/ bootable/ 2>/dev/null || true
+
+        echo "=== 2. Кто в мейкфайлах TWRP/AOSP подключает boot@ или health@ ==="
+        grep -rnE 'android\.hardware\.(boot|health)@' --include="*.mk" build/ bootable/ device/ vendor/ 2>/dev/null || true
+
+        echo "=== 3. Что попало в граф сборки Ninja для этой конфигурации ==="
+        NINJA_FILE=$(ls out/build-*.ninja 2>/dev/null | head -n 1)
+        if [ -f "$NINJA_FILE" ]; then
+          echo "Анализ $NINJA_FILE:"
+          grep -E "android\.hardware\.(boot|health)@" "$NINJA_FILE" | head -n 40 || echo "HIDL boot/health в графе Ninja не найдены"
+        else
+          echo "Файл out/build-*.ninja не найден"
+        fi
+
     # Быстрая проверка: компилируем только файл, на котором падала прошлая сборка (минуты, а не часы)
-    - name: Compile check (twrp.o)
+    - name: Compile check (twrp.o & QTI Hals)
       run: |
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         export GOGC=50 GOMEMLIMIT=10GiB
         lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
         m out/soong/.intermediates/bootable/recovery/recovery/android_recovery_arm64_armv8-a/obj/bootable/recovery/twrp.o
+        m -k 0 android.hardware.boot-service.qti.recovery android.hardware.health-service.qti_recovery
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     # Прошлая сборка дошла до финального шага рамдиска ("calling depmod on prebuilt modules")
@@ -300,7 +370,7 @@ jobs:
 
     - name: Upload logs on failure
       if: failure() || cancelled()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: build-logs-${{ github.run_id }}
         path: |
@@ -322,4 +392,4 @@ jobs:
           Device: ${{ github.event.inputs.DEVICE_NAME }}
           Target: ${{ github.event.inputs.BUILD_TARGET }}.img
       env:
-        GITHUB_TOKEN: ${{ secrets.ZIYI }}
+        GITHUB_TOKEN: ${{ secrets.ZIYI || secrets.GITHUB_TOKEN }}

@@ -161,6 +161,111 @@ jobs:
           lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng
           m nothing
 
+      - name: Trace boot & health in recoveryimage
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch ${{ github.event.inputs.MAKEFILE_NAME }}-bp2a-eng >/dev/null
+
+          set -u
+          mkdir -p module_report
+          COMBINED_NINJA="out/combined-${TARGET_PRODUCT}-${TARGET_BUILD_VARIANT}.ninja"
+          [ -f "$COMBINED_NINJA" ] || COMBINED_NINJA="out/combined-${TARGET_PRODUCT}.ninja"
+          export COMBINED_NINJA
+
+          if [ ! -f "$COMBINED_NINJA" ]; then
+            echo "Combined ninja not found: $COMBINED_NINJA"
+            exit 0
+          fi
+
+          # 1. Все транзитивные зависимости цели recoveryimage (с сохранением путей/целей)
+          ninja -f "$COMBINED_NINJA" -t query recoveryimage \
+            | awk '/^[[:space:]]+[^[:space:]]/ { gsub(/^[[:space:]]+/, ""); print }' \
+            | sort -u > module_report/recoveryimage_all_deps.txt
+
+          # 2. Только цели, связанные с boot и health в графе recoveryimage
+          grep -iE 'hardware\.boot|hardware\.health|health@|boot@|healthd|charger|bootctrl|gptutils' \
+            module_report/recoveryimage_all_deps.txt > module_report/recovery_boot_health_graph.txt || true
+
+          # 3. Кто в графе Ninja ссылается на найденные boot/health цели (обратные зависимости)
+          python3 - <<'PY' > module_report/recovery_boot_health_rdeps.txt
+          import subprocess, os
+
+          ninja_file = os.environ["COMBINED_NINJA"]
+          targets_file = "module_report/recovery_boot_health_graph.txt"
+          if not os.path.exists(targets_file):
+              raise SystemExit(0)
+
+          with open(targets_file, encoding="utf-8", errors="ignore") as f:
+              targets = [line.strip() for line in f if line.strip()]
+
+          # Ограничимся бинарниками, сервисами, rc-файлами и библиотеками, чтобы отчёт не раздувался
+          interesting = [
+              t for t in targets
+              if any(k in t for k in (
+                  "android.hardware.boot",
+                  "android.hardware.health",
+                  ".rc",
+                  "/bin/",
+                  "/lib",
+                  "bootctrl",
+                  "healthd",
+                  "charger",
+              ))
+          ]
+
+          for t in interesting[:120]:
+              try:
+                  out = subprocess.check_output(
+                      ["ninja", "-f", ninja_file, "-t", "query", t],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  )
+              except subprocess.CalledProcessError:
+                  continue
+              parents = []
+              in_inputs = False
+              for line in out.splitlines():
+                  if line.startswith("  input:"):
+                      in_inputs = False
+                  elif line.startswith("  outputs:"):
+                      in_inputs = False
+                  elif line.strip() == "dependents:" or line.startswith("  dependents:"):
+                      in_inputs = True
+                      continue
+                  if in_inputs and line.startswith("    "):
+                      parents.append(line.strip())
+              if parents:
+                  print(f"=== {t} ===")
+                  for p in sorted(set(parents))[:30]:
+                      print(f"  <- {p}")
+          PY
+
+          # 4. Поиск упоминаний boot@1.*, health@2.1, boot-service.qti, health-service.qti в дереве
+          grep -rn --exclude-dir=out --exclude-dir=.git --exclude-dir=.repo \
+            -E 'android\.hardware\.boot(@1\.[0-9]+)?-service|android\.hardware\.health(@2\.1)?-service|boot-service\.qti|health-service\.qti' \
+            device/ bootable/ vendor/ hardware/ system/ 2>/dev/null \
+            > module_report/boot_health_source_refs.txt || true
+
+          # 5. Сухой прогон (-n) для целевых сервисов recovery, чтобы проверить доступность целей
+          for target in \
+            android.hardware.boot-service.qti.recovery \
+            android.hardware.health-service.qti_recovery \
+            android.hardware.boot-service.qti \
+            android.hardware.health-service.qti
+          do
+            echo "=== DRY-RUN: $target ===" >> module_report/qti_targets_dryrun.txt
+            ninja -f "$COMBINED_NINJA" -n "$target" >> module_report/qti_targets_dryrun.txt 2>&1 || true
+          done
+
+          echo "=== recovery_boot_health_graph.txt ==="
+          cat module_report/recovery_boot_health_graph.txt
+          echo "=== boot_health_source_refs.txt (первые 100 строк) ==="
+          head -n 100 module_report/boot_health_source_refs.txt
+          echo "=== qti_targets_dryrun.txt ==="
+          cat module_report/qti_targets_dryrun.txt
+
       - name: Export available modules and targets
         working-directory: ${{ steps.pwd.outputs.workspace-folder }}
         run: |

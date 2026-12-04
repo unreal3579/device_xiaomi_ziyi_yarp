@@ -1,8 +1,3 @@
-# STAGE 1: без qseecomd / keymint / keystore2.
-# Отличия от вашего рабочего rc:
-#  - убран глобальный "export LD_LIBRARY_PATH /vendor/lib64:..." (он попадал в adbd и др.)
-#  - убран vibratorfeature (нужен только для вибро, на загрузку не влияет)
-#  - убран import crypto-rc (подключается на Stage 2)
 # ВАЖНО: имена сервисов boot-hal-1-2 / health-hal-2-1 проверьте в базе twrp-16.0:
 #   grep -rn "service boot-hal\|service health-hal" bootable/recovery system/
 
@@ -21,9 +16,19 @@ on fs
     chown system system /dev/ion
     install_keyring
 
+    mkdir /mnt/vendor 0755 root root
+    mkdir /mnt/vendor/persist 0771 root system
+    wait /dev/block/bootdevice/by-name/persist 5
+    mount ext4 /dev/block/bootdevice/by-name/persist /mnt/vendor/persist noatime nosuid nodev
+    symlink /mnt/vendor/persist /persist
+    # [S2] точка монтирования для trusted-приложений из modem-образа
+    mkdir /vendor/firmware_mnt 0755 root root
+    # [S2] /twrplib: приватный вид рамдиска, который рекавери не перекроет
+    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/ziyi-stage.sh
+
 on init
-    start boot-hal-1-2
     write /sys/class/backlight/panel0-backlight/brightness 204
+	start vendor.boot-qti
 
 on boot
     setprop sys.usb.config adb
@@ -35,12 +40,10 @@ on property:twrp.modules.loaded=true
     wait /sys/kernel/boot_adsp/boot
     write /sys/kernel/boot_adsp/boot 1
     wait /sys/class/power_supply/battery
-    start health-hal-2-1
-    # Stage 2: umount /firmware НЕ делать здесь (qseecomd читает TA оттуда)
-    umount /firmware
+	start vendor.health-recovery
 
 # USB-настройка (в т.ч. ro.boot.usbcontroller и configfs) — только в init.recovery.usb.rc,
 # раньше этот блок дублировался и выполнялся дважды.
 
-# Stage 2:
-# import /init.recovery.qcom_crypto.rc
+on property:twrp.modules.loaded=true && property:twrp.storage.ready=1
+    start ziyi.setup

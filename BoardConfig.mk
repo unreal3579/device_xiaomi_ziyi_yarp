@@ -1,10 +1,3 @@
-#
-# YARP (TWRP-Test, twrp-16.0) — Xiaomi 13 Lite (ziyi), SM7450 / taro
-# STAGE 1: загрузка, экран, тач, adb, зарядка. БЕЗ расшифровки /data.
-# Архитектура, ядро и разметка взяты из вашего рабочего BoardConfig (12.1)
-# без изменений: пока не загрузится, их не трогаем.
-#
-
 DEVICE_PATH := device/xiaomi/ziyi
 
 # Architecture
@@ -15,12 +8,12 @@ TARGET_CPU_ABI2                :=
 TARGET_CPU_VARIANT             := generic
 TARGET_CPU_VARIANT_RUNTIME     := cortex-a710
 
-TARGET_2ND_ARCH                := arm
-TARGET_2ND_ARCH_VARIANT        := armv7-a-neon
-TARGET_2ND_CPU_ABI             := armeabi-v7a
-TARGET_2ND_CPU_ABI2            := armeabi
-TARGET_2ND_CPU_VARIANT         := generic
-TARGET_2ND_CPU_VARIANT_RUNTIME := cortex-a510
+#TARGET_2ND_ARCH                := arm
+#TARGET_2ND_ARCH_VARIANT        := armv7-a-neon
+#TARGET_2ND_CPU_ABI             := armeabi-v7a
+#TARGET_2ND_CPU_ABI2            := armeabi
+#TARGET_2ND_CPU_VARIANT         := generic
+#TARGET_2ND_CPU_VARIANT_RUNTIME := cortex-a510
 
 # Bootloader / Platform
 TARGET_NO_BOOTLOADER          := false
@@ -31,13 +24,14 @@ BOARD_USES_QCOM_HARDWARE      := true
 QCOM_BOARD_PLATFORMS          += taro
 PRODUCT_PLATFORM              := taro
 
-# Kernel (GKI, ramdisk-only recovery) — как в рабочем дереве
+# Kernel (GKI, ramdisk-only recovery)
+TARGET_KERNEL_CONFIG        := vendor/taro-qgki_defconfig
 BOARD_KERNEL_PAGESIZE       := 4096
 TARGET_KERNEL_ARCH          := arm64
 TARGET_KERNEL_HEADER_ARCH   := arm64
 BOARD_KERNEL_IMAGE_NAME     := Image
 BOARD_BOOT_HEADER_VERSION   := 4
-TARGET_KERNEL_CLANG_COMPILE := true
+#TARGET_KERNEL_CLANG_COMPILE := true
 TARGET_PREBUILT_KERNEL      := $(DEVICE_PATH)/prebuilt/kernel
 BOARD_MKBOOTIMG_ARGS        += --header_version $(BOARD_BOOT_HEADER_VERSION)
 BOARD_MKBOOTIMG_ARGS        += --pagesize $(BOARD_KERNEL_PAGESIZE)
@@ -49,7 +43,7 @@ BOARD_RAMDISK_USE_LZ4 := true
 ENABLE_CPUSETS    := true
 ENABLE_SCHEDBOOST := true
 
-# Verified Boot (как в рабочем дереве)
+# Verified Boot 
 BOARD_AVB_ENABLE := true
 BOARD_AVB_VBMETA_SYSTEM := system system_ext product
 BOARD_AVB_VBMETA_SYSTEM_KEY_PATH := external/avb/test/data/testkey_rsa2048.pem
@@ -57,16 +51,13 @@ BOARD_AVB_VBMETA_SYSTEM_ALGORITHM := SHA256_RSA2048
 BOARD_AVB_VBMETA_SYSTEM_ROLLBACK_INDEX := $(PLATFORM_SECURITY_PATCH_TIMESTAMP)
 BOARD_AVB_VBMETA_SYSTEM_ROLLBACK_INDEX_LOCATION := 1
 
-# Minimal manifest.
-# BUILD_BROKEN_DUP_RULES и BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES
-# СПЕЦИАЛЬНО убраны: они прятали дубли prebuilt-либ против собранных.
 ALLOW_MISSING_DEPENDENCIES := true
 BUILD_BROKEN_USES_NETWORK := true
 BUILD_BROKEN_MISSING_REQUIRED_MODULES := true
 
-# BOARD_VNDK_VERSION := current   # в A16 может быть уже не нужен; верните, если сборка потребует
+# BOARD_VNDK_VERSION := current
 
-# Partitions (как в рабочем дереве)
+# Partitions
 BOARD_FLASH_BLOCK_SIZE                    := 262144
 BOARD_RECOVERYIMAGE_PARTITION_SIZE        := 104857600
 BOARD_DTBOIMG_PARTITION_SIZE              := 25165824
@@ -99,23 +90,15 @@ TARGET_USES_MKE2FS                   := true
 BOARD_HAS_LARGE_FILESYSTEM           := true
 BOARD_USERDATAIMAGE_FILE_SYSTEM_TYPE := f2fs
 
-# Recovery
-SOONG_CONFIG_NAMESPACES += ufsbsg
-SOONG_CONFIG_ufsbsg += ufsframework
-SOONG_CONFIG_ufsbsg_ufsframework := bsg
-TARGET_RECOVERY_DEVICE_MODULES += \
-    android.hidl.base@1.0 \
-    bootctrl.$(TARGET_BOARD_PLATFORM).recovery \
-    libion
-RECOVERY_LIBRARY_SOURCE_FILES += \
-    $(TARGET_OUT_SHARED_LIBRARIES)/libion.so
+PRODUCT_SOONG_NAMESPACES += \
+    $(DEVICE_PATH) \
+    hardware/qcom-caf/bootctrl \
+    vendor/qcom/opensource/healthd-ext
+
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 TARGET_RECOVERY_QCOM_RTC_FIX := true
 TARGET_USES_LOGD := true
 
-# TW_* флаги (яркость, USB, модули тача и т.д.) у вас живут в device.mk.
-# Расшифровка (TW_INCLUDE_CRYPTO, FBE) отключена там же до Stage 2.
-# ПРОВЕРИТЬ: здесь bootctrl.$(TARGET_BOARD_PLATFORM).recovery (= bootctrl.taro.recovery), а в device.mk
-# пакеты bootctrl.xiaomi_sm8450(.recovery). Из-за ALLOW_MISSING_DEPENDENCIES несуществующий модуль
-# молча пропускается — убедитесь, что нужный bootctrl реально попал в рамдиск.
+# System Properties
+TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop
